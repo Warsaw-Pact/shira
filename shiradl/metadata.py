@@ -3,6 +3,7 @@ import random
 import re
 from collections import Counter
 from pathlib import Path
+from urllib.parse import urlparse
 
 from requests_cache import CachedSession
 
@@ -56,7 +57,9 @@ def dash_split(info, title_key: str,  obj):
 	classic_ordering = True
 	for keyword in ["animatic", "remix"]:
 		if keyword in info[title_key].lower():
-			obj["artist"].append(info["channel"])
+			channel = info.get("channel") or info.get("uploader")
+			if channel:
+				obj["artist"].append(channel)
 			if keyword in split_title[1].lower():
 				obj["title"].append(split_title[0])
 			elif keyword in split_title[0].lower():
@@ -101,8 +104,8 @@ def youtube_extractor(info):
 	add_values: dict[str, list[str]] = { "title": [], "artist": [], "albumartist": [], "album": [], "year": [], }
 
 	# video title is: Artist - Title format
-	title = info.get("title", "")
-	fulltitle = info.get("fulltitle", "")
+	title = info.get("title") or ""
+	fulltitle = info.get("fulltitle") or ""
 	if title.count(" - ") == 1:
 		add_values = dash_split(info, "title", add_values)
 	if fulltitle and fulltitle != title and fulltitle.count(" - ") == 1:
@@ -124,26 +127,28 @@ def get_youtube_maxres_thumbnail(info):
 	thumbs = list(reversed(info.get("thumbnails") or []))
 
 	def ping_yt(url: str):
-		res = req.get(url)
 		pinged_urls.append(url)
-		return res
+		try:
+			return req.get(url, timeout=10)
+		except Exception:
+			return None
 
 	for t in thumbs: # try to get maxresdefault
 		url = str(t.get("url", ""))
 		if not url or url in pinged_urls:
 			continue
-		if url.endswith(("/maxresdefault.jpg", "/maxresdefault.png")):
+		if urlparse(url).path.lower().endswith(("/maxresdefault.jpg", "/maxresdefault.png")):
 			res = ping_yt(url)
-			if not res.ok:
+			if res is None or not res.ok:
 				continue
 			return url
 	for t in thumbs: # otherwise, just take the one with the best preference for our format
 		url = str(t.get("url", ""))
 		if not url or url in pinged_urls:
 			continue
-		if url.endswith((".jpg", ".png")):
+		if urlparse(url).path.lower().endswith((".jpg", ".png")):
 			res = ping_yt(url)
-			if not res.ok:
+			if res is None or not res.ok:
 				continue
 			return url
 	return str(info.get("thumbnail") or "")
@@ -181,14 +186,13 @@ def smart_metadata(info, temp_location: Path, cover_format = "JPEG", cover_crop_
 	add_values: dict[str, list[str]] = { "title": [], "artist": [], "albumartist": [], "album": [], "year": [], }
 	others: dict[str, list[str]] = { "title": [], "artist": [], "albumartist": [], "album": [], "year": [], }
 
-	domain = info.get("webpage_url_domain", "")
-	match domain:
-		case "soundcloud.com":
-			md_keys, add_values = soundcloud_extractor(info)
-		case _:
-			if domain != "youtube.com":
-				print("[warning] unsupported domain:", str(domain), "using youtube extractor as fallback.")
-			md_keys, add_values = youtube_extractor(info)
+	domain = (info.get("webpage_url_domain") or "").lower()
+	if domain == "soundcloud.com" or domain.endswith(".soundcloud.com"):
+		md_keys, add_values = soundcloud_extractor(info)
+	else:
+		if domain not in ("youtube.com", "youtu.be") and not domain.endswith(".youtube.com"):
+			print("[warning] unsupported domain:", str(domain), "using youtube extractor as fallback.")
+		md_keys, add_values = youtube_extractor(info)
 
 	md["title"], others["title"] = smart_tag(md_keys["title"], info, add_values["title"])
 	md["artist"], others["artist"] = smart_tag(md_keys["artist"], info, add_values["artist"])

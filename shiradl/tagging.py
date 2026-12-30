@@ -56,6 +56,8 @@ def metadata_applier(tags: Tags, fixed_location: Path, exclude_tags: list[str], 
 		if k == "genre" and "genres" in excluded:
 			continue
 		if k == "date":
+			if not str(v or "").strip():
+				continue
 			v = parser.isoparse(str(v)).date()
 		if k == "genre":
 			if isinstance(v, list):
@@ -91,8 +93,10 @@ def metadata_applier(tags: Tags, fixed_location: Path, exclude_tags: list[str], 
 			setattr(handle, k, v)
 	
 	if "cover" not in excluded:
-		cover_bytes = tags.get("cover_bytes") or get_cover(tags["cover_url"])
-		handle.images = [ MFImage(data=cover_bytes, desc="Cover", type=ImageType.front) ]
+		cover_url = tags.get("cover_url") or ""
+		cover_bytes = tags.get("cover_bytes") or (get_cover(cover_url) if cover_url else None)
+		if cover_bytes:
+			handle.images = [ MFImage(data=cover_bytes, desc="Cover", type=ImageType.front) ]
 
 	handle.disc = 1
 	handle.disctotal = 1

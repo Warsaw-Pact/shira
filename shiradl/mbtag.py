@@ -86,13 +86,14 @@ def process_song(filepath: str, ind: int, total: int, fetch_complete: bool, fetc
 		progprint(ind, total, message=msg)
 		# print(msg)
 		return
-	if handle.title is None or handle.artist is None:
+	if not str(handle.title or "").strip() or not str(handle.artist or "").strip():
 		msg = "[skipped] 'title' and 'artist' tags are required to search MusicBrainz  "
 		progprint(ind, total, message=msg)
 		# print(msg)
 		return
 	# The fallback likely won't work but i cba to fix it properly for now
-	formb_album = str(handle.album) if handle.album is not None else f"{handle.title} (Single)"
+	album_str = str(handle.album).strip() if handle.album is not None else ""
+	formb_album = album_str if album_str else f"{handle.title} (Single)"
 
 	mb = MBSong(
 		title=str(handle.title),

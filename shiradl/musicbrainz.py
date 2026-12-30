@@ -106,6 +106,8 @@ def check_artist_match(artist: str, acred_list: list[MBArtistCredit]):
 		# not using ARTIST_SEPARATOR here because ytmusic joins artists by &
 		raw_joinphrase = acred_list[0].get("joinphrase")
 		joinphrase = (str(raw_joinphrase) if raw_joinphrase is not None else "").strip() or "&"
+		if joinphrase not in artist and "&" in artist:
+			joinphrase = "&"
 		yt_artists = [a.strip() for a in artist.split(joinphrase)]
 		
 		all_artists_match = True
@@ -213,8 +215,16 @@ class MBSong:
 		ping mb api to get song (/recording)
 		subsequently calls fetch_artist if nothing is found
 		"""
+		clean_t = self.title.strip()
+		if not clean_t:
+			return
+		clauses = [_escape_lucene_term(clean_t)]
+		if self.artist.strip():
+			clauses.append(f'artist:"{_escape_lucene_quoted(self.artist)}"')
+		if self.album.strip():
+			clauses.append(f'release:"{_escape_lucene_quoted(self.album)}"')
 		params = {
-			"query": f'{_escape_lucene_term(self.title)} AND artist:"{_escape_lucene_quoted(self.artist)}" AND release:"{_escape_lucene_quoted(self.album)}"',
+			"query": " AND ".join(clauses),
 			**self.default_params
 		}
 		res = self._get_with_retry(f"{self.base}/recording", params=params)
@@ -223,7 +233,7 @@ class MBSong:
 			print("fetch_song query:", params["query"])
 		if res.status_code and 200 <= res.status_code < 300:
 			resjson = json.loads(res.text)
-			self.save_song_dict(resjson["recordings"])
+			self.save_song_dict(resjson.get("recordings") or [])
 		else:
 			raise Exception(f"fetch_song: status code {res.status_code}")
 
@@ -304,6 +314,8 @@ class MBSong:
 
 	def fetch_artist(self):
 		"""ping mb api to get artist (/artist)"""
+		if not self.artist.strip():
+			return
 		params = {
 			"query": _escape_lucene_term(self.artist),
 			**self.default_params
@@ -314,7 +326,7 @@ class MBSong:
 			print("fetch_artist query:", params["query"])
 		if res.status_code and 200 <= res.status_code < 300:
 			resjson = json.loads(res.text)
-			self.save_artist_dict(resjson["artists"])
+			self.save_artist_dict(resjson.get("artists") or [])
 		elif self.debug:
 			print(f"fetch_artist: status code {res.status_code}")
 

@@ -3,6 +3,7 @@ import re
 import shutil
 import subprocess
 from pathlib import Path
+from urllib.parse import urlparse
 
 from yt_dlp import YoutubeDL
 from ytmusicapi import YTMusic
@@ -82,7 +83,8 @@ class Dl:
 
 		webpage_url = ydl_extract_info.get("webpage_url", "")
 		basename = ydl_extract_info.get("webpage_url_basename", "")
-		if "soundcloud" in webpage_url:
+		host = (urlparse(webpage_url).hostname or "").lower()
+		if host == "soundcloud.com" or host.endswith(".soundcloud.com"):
 			if self.base_final_path == Path("./YouTube Music"):
 				self.final_path = Path("./SoundCloud")
 			self.soundcloud = True
@@ -99,6 +101,8 @@ class Dl:
 		return download_queue
 
 	def get_artist(self, artist_list):
+		if not artist_list:
+			return ""
 		if len(artist_list) == 1:
 			return artist_list[0]["name"]
 		return ", ".join([i["name"] for i in artist_list][:-1]) + f' & {artist_list[-1]["name"]}'
@@ -135,18 +139,25 @@ class Dl:
 		video_id = ytmusic_watch_playlist["tracks"][0]["videoId"]
 		ytmusic_album: dict = self.ytmusic.get_album(ytmusic_watch_playlist["tracks"][0]["album"]["id"])
 		_year, _date = get_year(track, ytmusic_album)
+		track_info = ytmusic_watch_playlist["tracks"][0]
+		thumbnails = track_info.get("thumbnail") or []
+		cover_url = (
+			f'{thumbnails[0]["url"].split("=")[0]}'
+			+ f'=w{self.cover_size}-l{self.cover_quality}-{"rj" if self.cover_format == "jpg" else "rp"}'
+			if thumbnails and thumbnails[0].get("url")
+			else ""
+		)
 		tags: Tags = {
-			"title": clean_title(ytmusic_watch_playlist["tracks"][0]["title"]),
+			"title": clean_title(track_info["title"]),
 			"album": ytmusic_album["title"],
 			"albumartist": self.get_artist(ytmusic_album["artists"]),
-			"artist": self.get_artist(ytmusic_watch_playlist["tracks"][0]["artists"]),
+			"artist": self.get_artist(track_info["artists"]),
 			"comments": f"https://music.youtube.com/watch?v={video_id}",
 			"track": 1,
-			"tracktotal": ytmusic_album["trackCount"],
+			"tracktotal": ytmusic_album.get("trackCount") or len(ytmusic_album.get("tracks") or []) or 1,
 			"date": _date,
 			"year": _year,
-			"cover_url": f'{ytmusic_watch_playlist["tracks"][0]["thumbnail"][0]["url"].split("=")[0]}'
-			+ f'=w{self.cover_size}-l{self.cover_quality}-{"rj" if self.cover_format == "jpg" else "rp"}'
+			"cover_url": cover_url,
 		}
 
 		audio_playlist_id = ytmusic_album.get("audioPlaylistId")
@@ -262,7 +273,7 @@ class Dl:
 		ydl_opts: dict = {
 			**self.default_ydl_opts,
 			"format": "bestaudio[ext=mp3]/bestaudio/best",
-			"outtmpl": str(temp_path.with_suffix(".%(ext)s")),
+			"outtmpl": str(temp_path.with_suffix("")).replace("%", "%%") + ".%(ext)s",
 			"postprocessors": [
 				{
 					"key": "FFmpegExtractAudio",
@@ -295,7 +306,11 @@ class Dl:
 		shutil.move(fixed_location, final_location)
 
 	def save_cover(self, tags, cover_location):
-		cover_bytes = tags.get("cover_bytes") or get_cover(tags["cover_url"])
+		cover_url = tags.get("cover_url") or ""
+		cover_bytes = tags.get("cover_bytes") or (get_cover(cover_url) if cover_url else None)
+		if not cover_bytes:
+			return
+		cover_location.parent.mkdir(parents=True, exist_ok=True)
 		with open(cover_location, "wb") as f:
 			f.write(cover_bytes)
 
@@ -315,5 +330,8 @@ class Dl:
 		# Run ffprobe and parse output
 		result = subprocess.run(cmd, capture_output=True, text=True, check=True)
 		codec_info = json.loads(result.stdout)
+		streams = codec_info.get("streams") or []
+		if not streams:
+			raise ValueError(f"No audio stream found in {file_path}")
 		# Extract and return codec name
-		return codec_info["streams"][0]["codec_name"]
+		return streams[0]["codec_name"]
