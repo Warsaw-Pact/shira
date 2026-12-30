@@ -187,13 +187,21 @@ def test_dl_formats_lyrics_state_reset_and_fixup(tmp_path: Path):
 			captured[-1][1].append(url)
 
 	d = _make_dl(tmp_path, itag="auto")
-	with patch.object(dl_mod, "YoutubeDL", FakeYDL):
+	with (
+		patch.object(dl_mod, "YoutubeDL", FakeYDL),
+		patch.object(dl_mod.shutil, "which", return_value="/usr/bin/ffmpeg"),
+	):
 		d.download("abc123", tmp_path / "a.m4a")
 		d.download_souncloud("https://soundcloud.com/a/b", tmp_path / "b.mp3")
 
 	assert captured[0][0]["format"] == "141/140/bestaudio[ext=m4a]/bestaudio"
 	assert captured[0][1] == ["https://music.youtube.com/watch?v=abc123"]
-	assert captured[1][0]["format"] == "mp3"
+	assert captured[1][0]["format"] == "bestaudio[ext=mp3]/bestaudio/best"
+	assert captured[1][0]["outtmpl"] == str(tmp_path / "b.%(ext)s")
+	assert captured[1][0]["postprocessors"] == [
+		{"key": "FFmpegExtractAudio", "preferredcodec": "mp3", "preferredquality": "0"}
+	]
+	assert captured[1][0]["ffmpeg_location"] == "/usr/bin/ffmpeg"
 	assert "audio_preference" not in captured[1][0]
 
 	# Explicit itag is honored
