@@ -1,7 +1,7 @@
 # dependencies
 click
 yt-dlp[default]
-ytmusicapi==1.12.1
+ytmusicapi>=1.12.5
 mediafile
 pillow
 requests-cache

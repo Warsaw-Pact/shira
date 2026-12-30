@@ -9,7 +9,8 @@
 ## What's Fixed in This Fork
 
 - Removed the pinned `yt-dlp==2026.6.9` constraint in `pyproject.toml` and `requirements.txt` and switched to `yt-dlp[default]` for JavaScript challenge solving.
-  - Note: `uv.lock` still needs to be refreshed locally with `uv lock --upgrade-package yt-dlp` (then committed) before `uv sync` / `uv run` picks up the new constraint.
+- Unpinned `ytmusicapi==1.12.1` in `pyproject.toml` and `requirements.txt` and updated it to `ytmusicapi>=1.12.5`.
+  - Note: `uv.lock` still needs to be refreshed locally with `uv lock --upgrade-package yt-dlp --upgrade-package ytmusicapi` (then committed) before `uv sync` / `uv run` picks up the new constraints.
 - Passed `js_runtimes: {"node": {}}` to `yt_dlp.YoutubeDL` in [`shiradl/dl.py`](./shiradl/dl.py) so YouTube signature/n-challenges are solved properly.
 - Fixed the `--itag` option so the default `auto` tries `"141/140/bestaudio[ext=m4a]/bestaudio"` (prioritizing 256kbps AAC Premium when cookies are provided), while still honoring explicit itags/formats.
 - Restored SoundCloud downloads by replacing the unsupported `"audio_preference"` `yt-dlp` option with `"format": "mp3"` in [`shiradl/dl.py`](./shiradl/dl.py).
