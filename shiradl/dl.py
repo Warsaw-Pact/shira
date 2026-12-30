@@ -256,11 +256,24 @@ class Dl:
 			ydl.download("https://music.youtube.com/watch?v=" + video_id)
 
 	def download_souncloud(self, url, temp_location):
-		# opus is obviously a better format, however:
-		# it's debatable whether soundcloud's mp3 is better than their opus
-		# because they might just use lower quality audio for opus (there have been complaints)
-		# this can be possibly later changed, for now we'll stick to mp3
-		ydl_opts = {**self.default_ydl_opts, "format": "mp3", "outtmpl": str(temp_location)}
+		# Prefer SoundCloud's MP3 stream when available; otherwise fall back to the
+		# best available audio stream and convert it to MP3 so cli.py always gets .mp3.
+		temp_path = Path(temp_location)
+		ydl_opts: dict = {
+			**self.default_ydl_opts,
+			"format": "bestaudio[ext=mp3]/bestaudio/best",
+			"outtmpl": str(temp_path.with_suffix(".%(ext)s")),
+			"postprocessors": [
+				{
+					"key": "FFmpegExtractAudio",
+					"preferredcodec": "mp3",
+					"preferredquality": "0",
+				}
+			],
+		}
+		ffmpeg_bin = shutil.which(str(self.ffmpeg_location))
+		if ffmpeg_bin:
+			ydl_opts["ffmpeg_location"] = ffmpeg_bin
 
 		if self.cookies_location is not None:
 			ydl_opts["cookiefile"] = str(self.cookies_location)
