@@ -930,3 +930,21 @@ def test_interactive_mb_retry_loop(tmp_path: Path, caplog):
 	assert history2 == ["Track A", "Track B", "Track A", "Track B"]
 	assert len(stubs2) == 2
 	assert len(applied2) == 3
+
+
+@pytest.mark.unit
+def test_get_final_location_skips_binary_tags(tmp_path: Path):
+	d = _make_dl(tmp_path, template_file="{mb_releasetrackid}")
+	d.template_folder = "{artist}"
+	final = d.get_final_location(
+		{
+			"artist": ["Artist1", b"Artist2", b"\xff\xd8"],
+			"album": "Album",
+			"mb_releasetrackid": b"mbid-123",
+			"cover_bytes": b"\xff\xd8\xff\xe0\x00\x10JFIF",
+			"cover": b"\x89PNG\r\n\x1a\n",
+			"raw_blob": b"\xff\xfe\x00",
+		},
+		extension=".mp3",
+	)
+	assert final == d.final_path / "Artist1 & Artist2" / "mbid-123.mp3"

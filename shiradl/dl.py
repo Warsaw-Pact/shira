@@ -201,10 +201,24 @@ class Dl:
 
 		filename_safe_tags: dict[str, str] = {}
 		for k, v in tags.items(): # join artists with & so filenames aren't like ['Artist1', 'Artist2'] but rather Artist1 & Artist2
+			if k in ("cover", "cover_bytes"):
+				continue
 			if isinstance(v, list):
-				filename_safe_tags[k] = MV_SEPARATOR_VISUAL.join([ vv if isinstance(vv, str) else vv.decode("utf-8") for vv in v ])
-			elif isinstance(v, bytes):
-				filename_safe_tags[k] = v.decode("utf-8")
+				parts: list[str] = []
+				for vv in v:
+					if isinstance(vv, (bytes, bytearray)):
+						try:
+							parts.append(vv.decode("utf-8"))
+						except UnicodeDecodeError:
+							continue
+					else:
+						parts.append(str(vv))
+				filename_safe_tags[k] = MV_SEPARATOR_VISUAL.join(parts)
+			elif isinstance(v, (bytes, bytearray)):
+				try:
+					filename_safe_tags[k] = v.decode("utf-8")
+				except UnicodeDecodeError:
+					continue
 			else:
 				filename_safe_tags[k] = v
 
