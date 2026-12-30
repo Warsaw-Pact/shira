@@ -153,6 +153,8 @@ def cli(
 		logger.critical(f'FFprobe not found at "{dl.ffprobe_location}"')
 		raise SystemExit(1)
 	error_count = 0
+	non_critical_error_count = 0
+	mb_failed_tracks: list[tuple[Path, dict, bool]] = []
 	download_queue: list[tuple[str, bool, Path, list[dict]]] = []
 	for i, url in enumerate(urls):
 		try:
@@ -191,9 +193,15 @@ def cli(
 						tags["comments"] = str(tag_track.get("webpage_url") or tag_track.get("original_url") or tag_track.get("url") or source_url)
 				else:
 					tags = dl.get_tags(ytmusic_watch_playlist, track)
+					raw_copyright = track.get("copyright")
+					if isinstance(raw_copyright, str) and raw_copyright.strip():
+						tags["copyright"] = raw_copyright.strip()
 					is_single = tags["tracktotal"] == 1
 				logger.debug("Tags applied, fetching MusicBrainz Database")
-				tags = musicbrainz_enrich_tags(tags, dl.soundcloud, dl.exclude_tags)
+				mb_errors: list[str] = []
+				tags = musicbrainz_enrich_tags(tags, dl.soundcloud, dl.exclude_tags, failed_reason_out=mb_errors)
+				if mb_errors:
+					non_critical_error_count += 1
 				# pprint(tags)
 				logger.debug("Applied MusicBrainz Tags")
 				if cover_img:
@@ -227,6 +235,8 @@ def cli(
 					logger.debug("Moving to final location")
 					dl.move_to_final_location(fixed_location, final_location)
 					logger.info(f'Saved to "{final_location}"')
+					if mb_errors:
+						mb_failed_tracks.append((final_location, dict(tags), dl.soundcloud))
 				else:
 					logger.warning("File already exists at final location, skipping")
 				if save_cover:
@@ -255,6 +265,26 @@ def cli(
 							temp_path.rmdir()
 						except OSError:
 							pass
-	logger.info(f"Done ({error_count} error(s))")
+	logger.info(f"Done ({error_count} error(s), {non_critical_error_count} non-critical error(s))")
+	if mb_failed_tracks and click.get_text_stream("stdin").isatty():
+		if click.confirm(
+			f"Do you want to retry fetching MusicBrainz tags for {len(mb_failed_tracks)} failed track(s)?",
+			default=False,
+		):
+			recovered = 0
+			for track_path, saved_tags, track_is_soundcloud in mb_failed_tracks:
+				retry_errors: list[str] = []
+				updated_tags = musicbrainz_enrich_tags(dict(saved_tags), track_is_soundcloud, dl.exclude_tags, failed_reason_out=retry_errors)  # type: ignore[arg-type]
+				if retry_errors:
+					logger.warning(f'Retry failed for "{track_path.name}"')
+					continue
+				try:
+					metadata_applier(updated_tags, track_path, dl.exclude_tags)
+					recovered += 1
+					logger.info(f'Updated MusicBrainz tags for "{track_path.name}"')
+				except Exception:
+					error_count += 1
+					logger.error(f'Failed to update tags for "{track_path.name}"', exc_info=print_exceptions)
+			logger.info(f"MusicBrainz retry finished ({recovered}/{len(mb_failed_tracks)} updated)")
 	if error_count > 0:
 		raise SystemExit(1)

@@ -207,6 +207,10 @@ def smart_metadata(info, temp_location: Path, cover_format = "JPEG", cover_crop_
 	if "(Single)" in md["album"]:
 		md["comments"] = TIGER_SINGLE # TODO remove this later?
 
+	raw_copyright = info.get("copyright")
+	if isinstance(raw_copyright, str) and raw_copyright.strip():
+		md["copyright"] = raw_copyright.strip()
+
 	return md
 
 bracket_tuples =[["[", "]"], ["【", "】"], ["「", "」"], ["（", "）"]]
