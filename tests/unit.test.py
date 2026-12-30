@@ -819,3 +819,114 @@ def test_wmp_tags_and_interactive_mb_retry(tmp_path: Path, caplog):
 	assert applied_calls[1][1].exists()
 
 
+@pytest.mark.unit
+def test_interactive_mb_retry_loop(tmp_path: Path, caplog):
+	def _run_case(out_name: str, confirm_answers: list[bool]):
+		stub_calls: list[Path] = []
+		enrich_history: list[str] = []
+		applied_calls: list[tuple[dict, Path]] = []
+		attempts: dict[str, int] = {"Track A": 0, "Track B": 0}
+
+		class MultiRetryStubDl(dl_mod.Dl):
+			def get_download_queue(self, url):
+				self.soundcloud = False
+				return [
+					{"id": "vid_a", "title": "Track A", "url": url},
+					{"id": "vid_b", "title": "Track B", "url": url},
+				]
+
+			def get_ytmusic_watch_playlist(self, vid):
+				return {"tracks": [{"videoId": vid}]}
+
+			def get_tags(self, wp, track):
+				title = "Track A" if wp["tracks"][0]["videoId"] == "vid_a" else "Track B"
+				return {
+					"title": title,
+					"artist": "Artist",
+					"album": "Album",
+					"albumartist": "Artist",
+					"track": 1 if title == "Track A" else 2,
+					"tracktotal": 2,
+					"year": "2024",
+					"date": "2024-01-01",
+					"cover_url": "",
+				}
+
+			def stub_download(self, temp_loc):
+				stub_calls.append(temp_loc)
+
+			def fixup(self, src, dst):
+				dst.parent.mkdir(parents=True, exist_ok=True)
+				dst.write_bytes(b"audio")
+
+		def fake_enrich(tags, skip_encode=False, exclude_tags=None, use_mbid_data=True, failed_reason_out=None):
+			title = str(tags["title"])
+			enrich_history.append(title)
+			attempts[title] += 1
+			# Initial run fails both; retry round 1 recovers Track A only; retry round 2 recovers Track B.
+			if attempts[title] == 1 or (title == "Track B" and attempts[title] == 2):
+				if failed_reason_out is not None:
+					failed_reason_out.append("fetch_song: status code 503")
+				return tags
+			tags["genre"] = ["Synthwave"]
+			return tags
+
+		def fake_applier(tags, path, exclude_tags):
+			applied_calls.append((dict(tags), path))
+
+		fake_stdin = MagicMock()
+		fake_stdin.isatty.return_value = True
+		runner = CliRunner()
+		caplog.clear()
+		with (
+			patch.object(cli_mod.shutil, "which", return_value="/usr/bin/ffmpeg"),
+			patch.object(cli_mod, "Dl", MultiRetryStubDl),
+			patch.object(cli_mod, "musicbrainz_enrich_tags", side_effect=fake_enrich),
+			patch.object(cli_mod, "metadata_applier", side_effect=fake_applier),
+			patch.object(cli_mod.click, "get_text_stream", return_value=fake_stdin),
+			patch.object(cli_mod.click, "confirm", side_effect=confirm_answers) as mock_confirm,
+		):
+			res = runner.invoke(
+				cli_mod.cli,
+				[
+					"--no-config-file",
+					"--no-download",
+					"-f",
+					str(tmp_path / out_name),
+					"-t",
+					str(tmp_path / f"{out_name}_tmp"),
+					"https://music.youtube.com/playlist?list=PLtest",
+				],
+			)
+		prompts = [c.args[0] for c in mock_confirm.call_args_list]
+		return res, caplog.text, prompts, stub_calls, enrich_history, applied_calls
+
+	# Case 1: retry rounds continue until every remaining failed track succeeds
+	res1, log1, prompts1, stubs1, history1, applied1 = _run_case("all_recover", [True, True])
+	assert res1.exit_code == 0, res1.output
+	assert "Done (0 error(s), 2 non-critical error(s))" in log1
+	assert "MusicBrainz retry finished (1/2 updated)" in log1
+	assert "MusicBrainz retry finished (1/1 updated)" in log1
+	assert prompts1 == [
+		"Do you want to retry fetching MusicBrainz tags for 2 failed track(s)?",
+		"Do you want to retry fetching MusicBrainz tags for 1 failed track(s)?",
+	]
+	assert history1 == ["Track A", "Track B", "Track A", "Track B", "Track B"]
+	assert len(stubs1) == 2
+	assert len(applied1) == 4
+	assert applied1[2][0]["title"] == "Track A" and applied1[2][0]["genre"] == ["Synthwave"]
+	assert applied1[3][0]["title"] == "Track B" and applied1[3][0]["genre"] == ["Synthwave"]
+
+	# Case 2: user answers 'n' after partial recovery -> loop stops immediately
+	res2, log2, prompts2, stubs2, history2, applied2 = _run_case("stop_on_no", [True, False])
+	assert res2.exit_code == 0, res2.output
+	assert "Done (0 error(s), 2 non-critical error(s))" in log2
+	assert "MusicBrainz retry finished (1/2 updated)" in log2
+	assert "MusicBrainz retry finished (1/1 updated)" not in log2
+	assert prompts2 == [
+		"Do you want to retry fetching MusicBrainz tags for 2 failed track(s)?",
+		"Do you want to retry fetching MusicBrainz tags for 1 failed track(s)?",
+	]
+	assert history2 == ["Track A", "Track B", "Track A", "Track B"]
+	assert len(stubs2) == 2
+	assert len(applied2) == 3
