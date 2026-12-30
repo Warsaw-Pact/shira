@@ -267,16 +267,19 @@ def cli(
 							pass
 	logger.info(f"Done ({error_count} error(s), {non_critical_error_count} non-critical error(s))")
 	if mb_failed_tracks and click.get_text_stream("stdin").isatty():
-		if click.confirm(
+		while mb_failed_tracks and click.confirm(
 			f"Do you want to retry fetching MusicBrainz tags for {len(mb_failed_tracks)} failed track(s)?",
 			default=False,
 		):
+			round_total = len(mb_failed_tracks)
 			recovered = 0
+			still_failed: list[tuple[Path, dict, bool]] = []
 			for track_path, saved_tags, track_is_soundcloud in mb_failed_tracks:
 				retry_errors: list[str] = []
 				updated_tags = musicbrainz_enrich_tags(dict(saved_tags), track_is_soundcloud, dl.exclude_tags, failed_reason_out=retry_errors)  # type: ignore[arg-type]
 				if retry_errors:
 					logger.warning(f'Retry failed for "{track_path.name}"')
+					still_failed.append((track_path, saved_tags, track_is_soundcloud))
 					continue
 				try:
 					metadata_applier(updated_tags, track_path, dl.exclude_tags)
@@ -285,6 +288,7 @@ def cli(
 				except Exception:
 					error_count += 1
 					logger.error(f'Failed to update tags for "{track_path.name}"', exc_info=print_exceptions)
-			logger.info(f"MusicBrainz retry finished ({recovered}/{len(mb_failed_tracks)} updated)")
+			mb_failed_tracks = still_failed
+			logger.info(f"MusicBrainz retry finished ({recovered}/{round_total} updated)")
 	if error_count > 0:
 		raise SystemExit(1)
