@@ -1,3 +1,4 @@
+import glob
 import json
 import logging
 import shutil
@@ -40,6 +41,8 @@ def no_config_callback(ctx: click.Context, param: click.Parameter, no_config_fil
 		raise click.ClickException(f'Config file "{ctx.params["config_location"]}" must contain a JSON object.')
 	config_file = raw_config
 	for param in ctx.command.params:
+		if param.name in EXCLUDED_PARAMS:
+			continue
 		if config_file.get(param.name) is not None and ctx.get_parameter_source(param.name) != click.core.ParameterSource.COMMANDLINE: # type: ignore
 			ctx.params[param.name] = param.type_cast_value(ctx, config_file[param.name]) # type: ignore
 	return ctx
@@ -171,7 +174,8 @@ def cli(
 		dl.soundcloud = is_soundcloud
 		dl.final_path = queue_final_path
 		for j, track in enumerate(tracks):
-			logger.info(f'Downloading "{track["title"]}" (track {j + 1}/{len(tracks)} from URL {i + 1}/{len(download_queue)})')
+			track_label = track.get("title") or track.get("id") or "Unknown"
+			logger.info(f'Downloading "{track_label}" (track {j + 1}/{len(tracks)} from URL {i + 1}/{len(download_queue)})')
 			temp_location: Path | None = None
 			fixed_location: Path | None = None
 			try:
@@ -249,7 +253,7 @@ def cli(
 			except Exception:
 				error_count += 1
 				logger.error(
-					f'Failed to download "{track["title"]}" (track {j + 1}/{len(tracks)} from URL ' + f"{i + 1}/{len(download_queue)})",
+					f'Failed to download "{track_label}" (track {j + 1}/{len(tracks)} from URL ' + f"{i + 1}/{len(download_queue)})",
 					exc_info=print_exceptions,
 				)
 			finally:
@@ -258,8 +262,14 @@ def cli(
 					if not temp_existed:
 						dl.cleanup()
 					else:
-						for candidate in (temp_location, fixed_location):
-							if candidate is not None and candidate.exists():
+						temp_exts = {".mp3", ".m4a", ".mp4", ".opus", ".ogg", ".webm", ".aac", ".flac", ".wav", ".part", ".ytdl"}
+						candidates: list[Path] = [c for c in (temp_location, fixed_location) if c is not None]
+						if temp_location is not None:
+							for extra in temp_path.glob(f"{glob.escape(temp_location.stem)}.*"):
+								if extra.is_file() and (extra.suffix.lower() in temp_exts or extra.name.lower().endswith(".part")):
+									candidates.append(extra)
+						for candidate in dict.fromkeys(candidates):
+							if candidate.exists():
 								candidate.unlink()
 						try:
 							temp_path.rmdir()
