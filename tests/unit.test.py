@@ -23,7 +23,7 @@ def _ensure_optional_deps():
 		},
 		"PIL": {"Image": MagicMock, "ImageFilter": MagicMock, "ImageOps": MagicMock},
 		"requests_cache": {"CachedSession": MagicMock},
-		"dateutil": {"parser": MagicMock},
+		"dateutil": {"parser": MagicMock()},
 	}
 	for mod_name, attrs in stubs.items():
 		if mod_name in sys.modules:
@@ -508,6 +508,7 @@ def test_final_audit_edge_cases(tmp_path: Path):
 	def fake_init(self, title="", artist="", album="", **kw):
 		captured_artists.append(artist)
 		self.song_dict = None
+		self.song_detail = None
 		self.artist_dict = None
 		self.album_dict = None
 		self.mb_releasetrackid = None
@@ -591,4 +592,230 @@ def test_final_audit_edge_cases(tmp_path: Path):
 	assert res.exit_code == 0, res.output
 	assert seen_queue_urls == ["https://soundcloud.com/user/sets/s1"]
 	assert sc_downloads == ["https://soundcloud.com/user/sc-track"]
+
+
+@pytest.mark.unit
+def test_wmp_tags_and_interactive_mb_retry(tmp_path: Path, caplog):
+	# 1. MusicBrainz extractors: genres (plus tags fallback), composers (recording + work rels), copyright
+	song = mb_mod.MBSong(title="T", artist="A", album="Al")
+	song.song_detail = {
+		"genres": [
+			{"name": "synthwave", "count": 2},
+			{"name": "electronic", "count": 5},
+			{"name": "Electronic", "count": 1},
+			{"name": "retrowave", "count": 3},
+			{"name": "pop", "count": 1},
+		],
+		"relations": [
+			{"type": "composer", "artist": {"name": "Composer One"}},
+			{
+				"type": "performance",
+				"work": {
+					"relations": [
+						{"type": "composer", "artist": {"name": "Composer Two"}},
+						{"type": "composer", "artist": {"name": "composer one"}},
+						{"type": "lyricist", "artist": {"name": "Not Composer"}},
+					]
+				},
+			},
+		],
+		"copyright": "© 2025 Example Label",
+	}
+	assert song.extract_genres() == ["Electronic", "Retrowave", "Synthwave"]
+	assert song.extract_composers() == ["Composer One", "Composer Two"]
+	assert song.extract_copyright() == "© 2025 Example Label"
+
+	# Fallback to positively voted tags when genres is empty; empty composer/copyright stay absent
+	song.song_detail = {
+		"genres": [],
+		"tags": [
+			{"name": "bad tag", "count": -1},
+			{"name": "indie rock", "count": 4},
+			{"name": "dream pop", "count": 2},
+		],
+		"relations": [],
+	}
+	assert song.extract_genres() == ["Indie Rock", "Dream Pop"]
+	assert song.extract_composers() == []
+	assert song.extract_copyright() is None
+
+	# 2. musicbrainz_enrich_tags records error in failed_reason_out on detail failure while keeping MBIDs
+	class FakeResp:
+		def __init__(self, status_code: int, text: str = "{}"):
+			self.status_code = status_code
+			self.text = text
+			self.headers: dict[str, str] = {}
+			self.url = "https://musicbrainz.org/ws/2/test"
+
+	rec_payload = json.dumps(
+		{
+			"recordings": [
+				{
+					"id": "rec-1",
+					"title": "Song",
+					"artist-credit": [{"name": "Artist", "sort-name": "Artist", "artist": {"id": "a-1", "name": "Artist", "sort-name": "Artist"}}],
+					"releases": [{"id": "rel-1", "title": "Album", "artist-credit": [], "release-group": {"id": "rg-1"}, "date": "2024"}],
+				}
+			]
+		}
+	)
+	base_tags = {
+		"title": "Song",
+		"artist": "Artist",
+		"album": "Album",
+		"albumartist": "Artist",
+		"track": 1,
+		"tracktotal": 1,
+		"year": "2024",
+		"date": "2024-01-01",
+		"cover_url": "",
+	}
+	mb_errs: list[str] = []
+	with (
+		patch.object(mb_mod.MBSong, "_get_with_retry", side_effect=[FakeResp(200, rec_payload), FakeResp(503)]),
+	):
+		enriched = mb_mod.musicbrainz_enrich_tags(dict(base_tags), skip_encode=True, failed_reason_out=mb_errs)  # type: ignore[arg-type]
+	assert enriched["mb_releasetrackid"] == "rec-1"
+	assert len(mb_errs) == 1 and "503" in mb_errs[0]
+
+	# Excluded genre, composer, copyright skips detail lookup
+	mb_errs_skip: list[str] = []
+	with patch.object(mb_mod.MBSong, "_get_with_retry", return_value=FakeResp(200, rec_payload)) as mock_get:
+		mb_mod.musicbrainz_enrich_tags(
+			dict(base_tags),  # type: ignore[arg-type]
+			skip_encode=True,
+			exclude_tags=["genre", "composer", "copyright"],
+			failed_reason_out=mb_errs_skip,
+		)
+	assert mock_get.call_count == 1
+	assert mb_errs_skip == []
+
+	# 3. smart_metadata preserves real yt-dlp copyright and omits blank/missing copyright
+	with patch.object(metadata_mod, "get_1x1_cover"):
+		md_c = metadata_mod.smart_metadata(
+			{"title": "T", "channel": "C", "upload_date": "20240101", "copyright": " 2024 Artist ", "thumbnail": ""},
+			tmp_path,
+		)
+		md_no_c = metadata_mod.smart_metadata(
+			{"title": "T", "channel": "C", "upload_date": "20240101", "copyright": "   ", "thumbnail": ""},
+			tmp_path,
+		)
+	assert md_c["copyright"] == "2024 Artist"
+	assert "copyright" not in md_no_c
+
+	# 4. metadata_applier writes genre, composer, copyright (and respects exclude_tags)
+	class FakeMF:
+		writes: dict[str, object]
+		deleted: bool
+		saved: bool
+
+		def __init__(self):
+			object.__setattr__(self, "writes", {})
+			object.__setattr__(self, "deleted", False)
+			object.__setattr__(self, "saved", False)
+
+		def delete(self):
+			object.__setattr__(self, "deleted", True)
+
+		def save(self):
+			object.__setattr__(self, "saved", True)
+
+		def __setattr__(self, name, value):
+			self.writes[name] = value
+
+	test_tags = {
+		**base_tags,
+		"genre": ["Electronic", "Synthwave"],
+		"composer": ["C1", "C2"],
+		"copyright": "© 2025 Label",
+	}
+	h1 = FakeMF()
+	with patch.object(tagging_mod, "MediaFile", return_value=h1):
+		tagging_mod.metadata_applier(test_tags, tmp_path / "a.m4a", ["cover"], fallback_mv=True)  # type: ignore[arg-type]
+	assert h1.deleted and h1.saved
+	assert h1.writes["genre"] == "Electronic; Synthwave"
+	assert h1.writes["composer"] == "C1; C2"
+	assert h1.writes["copyright"] == "© 2025 Label"
+
+	h2 = FakeMF()
+	with patch.object(tagging_mod, "MediaFile", return_value=h2):
+		tagging_mod.metadata_applier(test_tags, tmp_path / "b.m4a", ["cover", "genres", "composer", "copyright"], fallback_mv=False)  # type: ignore[arg-type]
+	assert not ({"genre", "genres", "composer", "copyright"} & set(h2.writes.keys()))
+
+	h3 = FakeMF()
+	with patch.object(tagging_mod, "MediaFile", return_value=h3):
+		tagging_mod.metadata_applier(test_tags, tmp_path / "c.m4a", ["cover"], fallback_mv=False)  # type: ignore[arg-type]
+	assert h3.writes["genres"] == ["Electronic", "Synthwave"]
+
+	# 5. CLI reports non-critical error count and interactively retries MB tagging without re-downloading
+	stub_calls: list[Path] = []
+	applied_calls: list[tuple[dict, Path]] = []
+
+	class RetryStubDl(dl_mod.Dl):
+		def get_download_queue(self, url):
+			self.soundcloud = False
+			return [{"id": "vid_retry", "title": "Retry Track", "url": url}]
+
+		def get_ytmusic_watch_playlist(self, vid):
+			return {"tracks": [{"videoId": vid}]}
+
+		def get_tags(self, wp, track):
+			return dict(base_tags)  # type: ignore[return-value]
+
+		def stub_download(self, temp_loc):
+			stub_calls.append(temp_loc)
+
+		def fixup(self, src, dst):
+			dst.parent.mkdir(parents=True, exist_ok=True)
+			dst.write_bytes(b"audio")
+
+	call_idx = 0
+
+	def fake_enrich(tags, skip_encode=False, exclude_tags=None, use_mbid_data=True, failed_reason_out=None):
+		nonlocal call_idx
+		call_idx += 1
+		if call_idx == 1:
+			if failed_reason_out is not None:
+				failed_reason_out.append("fetch_song: status code 503")
+			return tags
+		tags["genre"] = ["Synthwave"]
+		tags["composer"] = ["Composer One"]
+		return tags
+
+	def fake_applier(tags, path, exclude_tags):
+		applied_calls.append((dict(tags), path))
+
+	fake_stdin = MagicMock()
+	fake_stdin.isatty.return_value = True
+	runner = CliRunner()
+	with (
+		patch.object(cli_mod.shutil, "which", return_value="/usr/bin/ffmpeg"),
+		patch.object(cli_mod, "Dl", RetryStubDl),
+		patch.object(cli_mod, "musicbrainz_enrich_tags", side_effect=fake_enrich),
+		patch.object(cli_mod, "metadata_applier", side_effect=fake_applier),
+		patch.object(cli_mod.click, "get_text_stream", return_value=fake_stdin),
+		patch.object(cli_mod.click, "confirm", return_value=True) as mock_confirm,
+	):
+		res = runner.invoke(
+			cli_mod.cli,
+			[
+				"--no-config-file",
+				"--no-download",
+				"-f",
+				str(tmp_path / "out"),
+				"-t",
+				str(tmp_path / "tmp"),
+				"https://music.youtube.com/watch?v=vid_retry",
+			],
+		)
+	assert res.exit_code == 0, res.output
+	assert "Done (0 error(s), 1 non-critical error(s))" in caplog.text
+	assert "MusicBrainz retry finished (1/1 updated)" in caplog.text
+	mock_confirm.assert_called_once()
+	assert len(stub_calls) == 1  # audio was NOT re-downloaded
+	assert len(applied_calls) == 2
+	assert applied_calls[1][0]["genre"] == ["Synthwave"]
+	assert applied_calls[1][0]["composer"] == ["Composer One"]
+	assert applied_calls[1][1].exists()
+
 

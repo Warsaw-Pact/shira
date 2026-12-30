@@ -19,6 +19,7 @@
 - Fixed Python 3.11 f-string syntax compatibility and prevented `mbtag` from wiping existing `mb_*` tags on fetch failures or empty matches in [`shiradl/mbtag.py`](./shiradl/mbtag.py).
 - Fixed multi-URL state leakage (`soundcloud` / `final_path`), lyrics fetching on track 1, `ffprobe` path resolution, `https://` download URL scheme, MP3 `faststart` handling, `save_cover` ignoring `cover_bytes`, `smart_tag`/`get_year`/`dash_split`/`clean_title` edge cases, portrait/RGBA cover handling, MusicBrainz `joinphrase`/Lucene/state-leakage bugs, and exit codes / config validation / duplicate tracebacks in `cli.py`.
 - Added automatic retry with `Retry-After` and incremental backoff for MusicBrainz HTTP 503 errors in [`shiradl/musicbrainz.py`](./shiradl/musicbrainz.py).
+- Added `genre`, `composer`, and `copyright` tagging (formatted for Windows Media Player Legacy, with `--exclude-tags` support and no invented values), a separate non-critical error counter in the final `Done (...)` summary, and an interactive prompt to retry failed MusicBrainz tag fetches directly on already-downloaded files.
 - Added an offline unit test suite in [`tests/unit.test.py`](./tests/unit.test.py).
 
 ## Installation (Quick Start)
@@ -196,9 +197,10 @@ SoundCloud downloads use MP3 (`"format": "mp3"`).
 
 The following variables can be used in `--template-folder` / `--template-file` and/or `--exclude-tags`:
 
-- `title`, `album`, `artist`, `albumartist`, `track`, `tracktotal`, `year`, `date`, `comments`, `lyrics`, `mb_releasetrackid`, `mb_releasegroupid`, `mb_artistid`, `mb_albumartistid`
+- `title`, `album`, `artist`, `albumartist`, `track`, `tracktotal`, `year`, `date`, `genre`, `composer`, `copyright`, `comments`, `lyrics`, `mb_releasetrackid`, `mb_releasegroupid`, `mb_artistid`, `mb_albumartistid`
+- `genre`, `composer`, and `copyright` are formatted for compatibility with Windows Media Player Legacy (`; `-separated when multiple values exist). `genre` and `composer` are populated from MusicBrainz recording details (`inc=genres+tags+artist-rels+work-rels+work-level-rels`); `copyright` is written only when real copyright metadata is present in `yt-dlp` or MusicBrainz (never invented). Empty values are left unset.
 - `cover` can be passed to `--exclude-tags` to skip embedding cover art (it is not a filename template variable).
-- To exclude all MusicBrainz ID tags, add `mb*` to `exclude_tags`.
+- To exclude all MusicBrainz ID tags, add `mb*` to `exclude_tags`. (Passing `genres` also excludes `genre`.)
 - `disc` and `disctotal` are always written as `1`.
 
 ### Cover formats

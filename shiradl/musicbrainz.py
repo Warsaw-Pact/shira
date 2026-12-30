@@ -180,6 +180,7 @@ class MBSong:
 		self.head = { "User-Agent": f"shiradl/{_get_user_agent_version()} ( https://github.com/Warsaw-Pact/shira )" }
 
 		self.song_dict: MBRecording | None = None
+		self.song_detail: dict | None = None
 		self.artist_dict: list[MBArtistCredit] | MBArtist | None = None
 		self.album_dict: MBRelease | None = None
 
@@ -225,6 +226,81 @@ class MBSong:
 			self.save_song_dict(resjson["recordings"])
 		else:
 			raise Exception(f"fetch_song: status code {res.status_code}")
+
+	def fetch_recording_details(self):
+		"""Fetch genres, tags, and artist/work composer relations for the matched recording MBID."""
+		if not self.mb_releasetrackid:
+			return
+		params = {
+			"inc": "genres+tags+artist-rels+work-rels+work-level-rels",
+			**self.default_params,
+		}
+		res = self._get_with_retry(f"{self.base}/recording/{self.mb_releasetrackid}", params=params)
+		if self.debug:
+			print(res.url, res.status_code)
+		if res.status_code and 200 <= res.status_code < 300:
+			self.song_detail = json.loads(res.text)
+		else:
+			raise Exception(f"fetch_recording_details: status code {res.status_code}")
+
+	def extract_genres(self, limit: int = 3) -> list[str]:
+		"""Extract top genres (falling back to positively voted tags) from MusicBrainz recording data."""
+		source: dict = self.song_detail or (dict(self.song_dict) if self.song_dict is not None else {})
+		items = source.get("genres") or []
+		if not items:
+			raw_tags = source.get("tags") or []
+			items = [t for t in raw_tags if isinstance(t, dict) and (t.get("count") or 0) >= 0]
+		sorted_items = sorted(
+			(item for item in items if isinstance(item, dict) and item.get("name")),
+			key=lambda item: int(item.get("count") or 0),
+			reverse=True,
+		)
+		seen: set[str] = set()
+		result: list[str] = []
+		for item in sorted_items:
+			name = str(item["name"]).strip()
+			key = name.lower()
+			if name and key not in seen:
+				seen.add(key)
+				result.append(name.title())
+			if len(result) >= limit:
+				break
+		return result
+
+	def extract_composers(self) -> list[str]:
+		"""Extract composer names from recording-level and work-level MusicBrainz relations."""
+		source: dict = self.song_detail or {}
+		relations = source.get("relations") or []
+		seen: set[str] = set()
+		composers: list[str] = []
+
+		def _add_from_relations(rel_list):
+			for rel in rel_list:
+				if not isinstance(rel, dict):
+					continue
+				rel_type = str(rel.get("type") or "").lower()
+				if rel_type == "composer":
+					artist = rel.get("artist") or {}
+					name = str(artist.get("name") or "").strip() if isinstance(artist, dict) else ""
+					key = name.lower()
+					if name and key not in seen:
+						seen.add(key)
+						composers.append(name)
+
+		_add_from_relations(relations)
+		for rel in relations:
+			if isinstance(rel, dict) and isinstance(rel.get("work"), dict):
+				_add_from_relations(rel["work"].get("relations") or [])
+		return composers
+
+	def extract_copyright(self) -> str | None:
+		"""Return a real copyright string if present in MusicBrainz metadata, otherwise None."""
+		for source in (self.song_detail, dict(self.album_dict) if self.album_dict is not None else None):
+			if isinstance(source, dict):
+				raw = source.get("copyright")
+				if isinstance(raw, str) and raw.strip():
+					return raw.strip()
+		return None
 
 	def fetch_artist(self):
 		"""ping mb api to get artist (/artist)"""
@@ -364,9 +440,15 @@ class MBSong:
 			"album": self.album_dict.get("title") if self.album_dict is not None else None,
 		}
 
-def musicbrainz_enrich_tags(tags: Tags, skip_encode = False, exclude_tags: list[str] | None = None, use_mbid_data = True):
+def musicbrainz_enrich_tags(
+	tags: Tags,
+	skip_encode = False,
+	exclude_tags: list[str] | None = None,
+	use_mbid_data = True,
+	failed_reason_out: list[str] | None = None,
+):
 	"""takes in a tags dict, adds mbid tags and (by default) also other mb info, returns it"""
-	excluded = exclude_tags if exclude_tags is not None else []
+	excluded = {tag.lower() for tag in (exclude_tags or [])}
 	artist_query = " & ".join(tags["artist"]) if isinstance(tags["artist"], list) else str(tags["artist"])
 
 	mb = MBSong(title=tags["title"], artist=artist_query, album=tags["album"])
@@ -374,7 +456,20 @@ def musicbrainz_enrich_tags(tags: Tags, skip_encode = False, exclude_tags: list[
 		mb.fetch_song()
 	except Exception as e:
 		print(f"couldn't fetch tags from musicbrainz ({e}), skipping...")
+		if failed_reason_out is not None:
+			failed_reason_out.append(str(e))
 		return tags
+
+	need_genre = ("genre" not in excluded) and ("genres" not in excluded)
+	need_composer = "composer" not in excluded
+	need_copyright = ("copyright" not in excluded) and (not tags.get("copyright"))
+	if mb.mb_releasetrackid and (need_genre or need_composer or need_copyright):
+		try:
+			mb.fetch_recording_details()
+		except Exception as e:
+			print(f"couldn't fetch extended musicbrainz details ({e}), continuing with basic tags...")
+			if failed_reason_out is not None:
+				failed_reason_out.append(str(e))
 
 	if use_mbid_data:
 		if mb.artist_dict:
@@ -392,6 +487,19 @@ def musicbrainz_enrich_tags(tags: Tags, skip_encode = False, exclude_tags: list[
 			if _release_date:
 				tags["date"] = _release_date
 				tags["year"] = parse_datestring(_release_date)["year"]
+
+	if need_genre:
+		genres = mb.extract_genres()
+		if genres:
+			tags["genre"] = genres
+	if need_composer:
+		composers = mb.extract_composers()
+		if composers:
+			tags["composer"] = composers
+	if need_copyright:
+		mb_copyright = mb.extract_copyright()
+		if mb_copyright:
+			tags["copyright"] = mb_copyright
 	
 	if "mb*" in excluded:
 		return tags

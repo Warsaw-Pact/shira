@@ -38,19 +38,50 @@ class Tags(TypedDict):
 	mb_releasegroupid: NotRequired[str | bytes]
 	mb_artistid: NotRequired[str | bytes | list[str] | list[bytes]]
 	mb_albumartistid: NotRequired[str | bytes]
+	genre: NotRequired[str | list[str]]
+	composer: NotRequired[str | list[str]]
+	copyright: NotRequired[str]
 
 fallback_mv_keys = ["artist", "albumartist"]
 
 def metadata_applier(tags: Tags, fixed_location: Path, exclude_tags: list[str], fallback_mv = True):
 	"""set fallback_mv = True until auxio supports proper multi-value m4a tags from mutagen"""
+	excluded = {tag.lower() for tag in exclude_tags}
 	handle = MediaFile(fixed_location)
 	handle.delete()
 	# print({**tags, "cover_bytes": ""})
 	for k, v in tags.items():
-		if k in exclude_tags or k in ["cover_url", "cover_bytes"]: 
+		if k in excluded or k in ["cover_url", "cover_bytes"]:
+			continue
+		if k == "genre" and "genres" in excluded:
 			continue
 		if k == "date":
 			v = parser.isoparse(str(v)).date()
+		if k == "genre":
+			if isinstance(v, list):
+				items = [str(item).strip() for item in v if str(item).strip()]
+				if not items:
+					continue
+				if fallback_mv:
+					handle.genre = "; ".join(items)
+				else:
+					handle.genres = items
+			elif str(v).strip():
+				handle.genre = str(v).strip()
+			continue
+		if k == "composer":
+			if isinstance(v, list):
+				items = [str(item).strip() for item in v if str(item).strip()]
+				if not items:
+					continue
+				handle.composer = "; ".join(items)
+			elif str(v).strip():
+				handle.composer = str(v).strip()
+			continue
+		if k == "copyright":
+			if str(v).strip():
+				handle.copyright = str(v).strip()
+			continue
 		if isinstance(v, list):
 			if not fallback_mv or (k not in fallback_mv_keys):
 				setattr(handle, f"{k}s", v) # will not work for all single => multi migrations
@@ -59,7 +90,7 @@ def metadata_applier(tags: Tags, fixed_location: Path, exclude_tags: list[str], 
 		else:
 			setattr(handle, k, v)
 	
-	if "cover" not in exclude_tags:
+	if "cover" not in excluded:
 		cover_bytes = tags.get("cover_bytes") or get_cover(tags["cover_url"])
 		handle.images = [ MFImage(data=cover_bytes, desc="Cover", type=ImageType.front) ]
 
